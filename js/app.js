@@ -61,7 +61,8 @@
   let quoteRef = null;
   let attachRef = null;
   let attachKind = "image";
-  let call = null;
+  let calls = [];
+  let focusCallId = null;
   let toastTimer = null;
   let patTimer = null;
   let setTab = "reply";
@@ -106,7 +107,10 @@ let emojiAddGroup = null;
     ["letterReplyMin", "letterReplyMax"],
     ["letterSentMin", "letterSentMax"],
     ["letterMin", "letterMax"],
-    ["quizReplyMin", "quizReplyMax"]
+    ["quizReplyMin", "quizReplyMax"],
+    ["momentMin", "momentMax"],
+    ["momentInteractMin", "momentInteractMax"],
+    ["momentReplyMin", "momentReplyMax"]
   ];
 
   const APPEARANCE_KEYS = ["theme", "primary", "myBubble", "aiBubble", "bubbleStyle", "chatColor", "chatImage", "fontSize", "font", "timeStyle", "favicon", "openingStyle", "openingGlow", "openingBg", "openingText", "openingStar", "openingDot", "openingStars", "openingSky"];
@@ -177,16 +181,13 @@ const RERENDER_KEYS = ["bubbleStyle", "font", "timeStyle", "showUserAvatar", "th
     btnMute: $("#btnMute"),
     btnSpeaker: $("#btnSpeaker"),
     btnVideo: $("#btnVideo"),
-    callBubble: $("#callBubble"),
+    callBubbles: $("#callBubbles"),
     cropper: $("#cropper"),
     cropStage: $("#cropStage"),
     cropRect: $("#cropRect"),
     cropImg: $("#cropImg"),
     cropOk: $("#cropOk"),
     cropCancel: $("#cropCancel"),
-    bubbleAvatar: $("#bubbleAvatar"),
-    bubbleName: $("#bubbleName"),
-    bubbleTimer: $("#bubbleTimer"),
     todayPopup: $("#todayPopup"),
     todayDate: $("#todayDate"),
     todayEmo: $("#todayEmo"),
@@ -261,16 +262,7 @@ const RERENDER_KEYS = ["bubbleStyle", "font", "timeStyle", "showUserAvatar", "th
   /* ===================== 消息 ===================== */
 
   function pushMsg(msg) {
-    msg.id = msg.id || uid();
-    msg.ts = msg.ts || Date.now();
-    if (msg.fav === undefined) msg.fav = false;
-    if (msg.recalled === undefined) msg.recalled = false;
-    if (msg.role === "ai" && !chatOpen) state.unread = (state.unread || 0) + 1;
-    state.messages.push(msg);
-    if (state.messages.length > 800) state.messages.splice(0, state.messages.length - 800);
-    persist();
-    refreshHomeLight(msg.role === "ai");
-    return msg;
+    return pushMsgTo(state, msg);
   }
 
   function findMsg(id) {
@@ -931,6 +923,7 @@ if (m.kind === "pat") {
         proactive: fireProactive,
         call: fireProactiveCall,
         letter: fireProactiveLetter,
+        moment: fireProactiveMoment,
         mood: fireMood
       }[kind];
       if (fn) fn();
@@ -938,7 +931,7 @@ if (m.kind === "pat") {
   }
 
   function armAll() {
-    ["reply", "proactive", "call", "letter", "mood"].forEach(armTimer);
+    ["reply", "proactive", "call", "letter", "moment", "mood"].forEach(armTimer);
     armLetterReplies();
   }
 
@@ -982,6 +975,13 @@ if (m.kind === "pat") {
     setTimer(key, randInt(min, max) * unitMs);
   }
 
+  function scheduleMomentPost() {
+    const s = S();
+    const min = Math.max(10, Number(s.momentMin) || 10);
+    const max = Math.max(min, Number(s.momentMax) || min);
+    setTimer("moment", randInt(min, max) * 60000);
+  }
+
   function fireProactive() {
     state.timers.proactive = null;
     const s = S();
@@ -995,8 +995,20 @@ if (m.kind === "pat") {
   function fireProactiveCall() {
     state.timers.call = null;
     const s = S();
-    if (s.callOn && !call && document.hidden === false && Math.random() < s.callChance) {
-      startCall("in", Math.random() < 0.4 ? "video" : "voice");
+    if (calls.length < 3 && !document.hidden) {
+      if (!hasCallForConv(state.id) && s.callOn && Math.random() < s.callChance) {
+        startCall("in", Math.random() < 0.4 ? "video" : "voice", state);
+      } else {
+        const others = Store.all().filter(
+          c => c.id !== state.id && !hasCallForConv(c.id) && c.settings && c.settings.callOn !== false
+        );
+        if (others.length && Math.random() < 0.45) {
+          const conv = pickOne(others);
+          const os = conv.settings || {};
+          const oc = os.callChance != null ? Number(os.callChance) : 0.45;
+          if (Math.random() < oc * 0.6) startCall("in", Math.random() < 0.4 ? "video" : "voice", conv);
+        }
+      }
     }
     scheduleNext("call", "callMin", "callMax", 60000);
   }
@@ -1006,6 +1018,13 @@ if (m.kind === "pat") {
     const s = S();
     if (s.letterOn && Math.random() < s.letterChance) aiWriteLetter();
     scheduleNext("letter", "letterMin", "letterMax", 60000);
+  }
+
+  function fireProactiveMoment() {
+    state.timers.moment = null;
+    const s = S();
+    if (s.momentAutoOn && Math.random() < s.momentChance) createCharacterMoment(state);
+    scheduleMomentPost();
   }
 
   function fireMood() {
@@ -1037,6 +1056,7 @@ if (m.kind === "pat") {
     if (!t.proactive) scheduleNext("proactive", "proactiveMin", "proactiveMax", 60000);
     if (!t.call) scheduleNext("call", "callMin", "callMax", 60000);
     if (!t.letter) scheduleNext("letter", "letterMin", "letterMax", 60000);
+    if (!t.moment) scheduleMomentPost();
     if (!t.mood) setTimer("mood", Math.max(1, S().moodHours) * 3600000);
     armQuizReplies();
     if (!state.moodLog.length) {
@@ -1049,6 +1069,7 @@ if (m.kind === "pat") {
     scheduleNext("proactive", "proactiveMin", "proactiveMax", 60000);
     scheduleNext("call", "callMin", "callMax", 60000);
     scheduleNext("letter", "letterMin", "letterMax", 60000);
+    scheduleMomentPost();
     setTimer("mood", Math.max(1, S().moodHours) * 3600000);
     typingOn = false;
     renderChat();
@@ -2012,11 +2033,28 @@ if (m.kind === "pat") {
       '<div id="momentTextList" style="margin-top:6px"></div>' +
       "</div>" +
       '<div class="card-box" style="margin-top:14px">' +
-      sw("momentAutoOn", "梦角自动发朋友圈") +
+      sw("momentAutoOn", "主动发朋友圈") +
+      '<div class="field"><label>主动发朋友圈间隔（分钟，10 ~ 1440，即 10 分钟 ~ 24 小时）</label><div class="pair">' +
+      num("momentMin", "最短", 10, 1440) +
+      num("momentMax", "最长", 10, 1440) +
+      "</div></div>" +
+      rng("momentChance", "触发概率", 0, 100, "pct") +
+      "</div>" +
+      '<div class="card-box" style="margin-top:14px">' +
+      '<div class="field"><label>互动等待时间（分钟，0.1 ~ 720；可填小数，0.1 ≈ 6 秒）</label><div class="pair">' +
+      num("momentInteractMin", "最短", 0.1, 720) +
+      num("momentInteractMax", "最长", 0.1, 720) +
+      "</div></div>" +
       rng("momentLikeChance", "梦角点赞我的朋友圈概率", 0, 100, "pct") +
       rng("momentCommentChance", "梦角评论我的朋友圈概率", 0, 100, "pct") +
+      "</div>" +
+      '<div class="card-box" style="margin-top:14px">' +
+      '<div class="field"><label>回复等待时间（分钟，0.1 ~ 720；可填小数，0.1 ≈ 6 秒）</label><div class="pair">' +
+      num("momentReplyMin", "最短", 0.1, 720) +
+      num("momentReplyMax", "最长", 0.1, 720) +
+      "</div></div>" +
       rng("momentReplyChance", "我评论后梦角回复概率", 0, 100, "pct") +
-      '<div class="note">点赞和评论会分别判定，同一个梦角可能既点赞又评论。</div>' +
+      '<div class="note">互动和回复都使用对应会话字卡库随机 1~3 条；点赞与评论会分别判定，同一个梦角可能既点赞又评论。</div>' +
       "</div>";
 
     const moodPanel =
@@ -2878,10 +2916,11 @@ if (m.kind === "pat") {
       if (other) other.value = s[p[0] === key ? p[1] : p[0]];
     });
     syncSettingUI();
-    if (["proactiveMin", "proactiveMax", "callMin", "callMax", "letterMin", "letterMax", "moodHours", "replyMin", "replyMax"].indexOf(key) >= 0) {
+    if (["proactiveMin", "proactiveMax", "callMin", "callMax", "letterMin", "letterMax", "momentMin", "momentMax", "moodHours", "replyMin", "replyMax"].indexOf(key) >= 0) {
       scheduleNext("proactive", "proactiveMin", "proactiveMax", 60000);
       scheduleNext("call", "callMin", "callMax", 60000);
       scheduleNext("letter", "letterMin", "letterMax", 60000);
+      scheduleMomentPost();
       setTimer("mood", Math.max(1, S().moodHours) * 3600000);
     }
   }
@@ -3208,67 +3247,121 @@ if (m.kind === "pat") {
 
   /* ===================== 通话 ===================== */
 
-  function startCall(dir, type) {
-    if (call) return;
-    call = {
+  function getCall(id) {
+    return calls.filter(c => c.id === id)[0] || null;
+  }
+
+  function focusedCall() {
+    return focusCallId ? getCall(focusCallId) : null;
+  }
+
+  function hasCallForConv(convId) {
+    return calls.some(c => c.convId === convId && (c.state === "ringing" || c.state === "connected"));
+  }
+
+  function callPeerView(call) {
+    return call && call.peer ? call.peer : { name: "梦角", avatar: "", emoji: "🌙" };
+  }
+
+  function startCall(dir, type, conv) {
+    conv = conv && conv.id ? conv : state;
+    if (!conv) return;
+    if (calls.length >= 3) {
+      toast("同时最多只能有 3 个通话");
+      return;
+    }
+    if (hasCallForConv(conv.id)) {
+      if (conv.id === state.id) toast("正在与该梦角通话中");
+      return;
+    }
+    const ctype = type || (conv.settings && conv.settings.callType) || S().callType;
+    const call = {
+      id: uid(),
+      convId: conv.id,
+      peer: { name: conv.peer.name, avatar: conv.peer.avatar, emoji: conv.peer.emoji },
+      settings: Object.assign({}, conv.settings || {}),
       dir: dir,
-      type: type || S().callType,
+      type: ctype,
       state: "ringing",
       startTs: 0,
       zoom: 100,
       muted: false,
       speaker: true,
-      video: (type || S().callType) === "video",
+      video: ctype === "video",
       tick: null,
       ringLeft: 0,
-      minimized: false
+      minimized: false,
+      pos: null,
+      subText: ""
     };
-    if (el.modal.hidden === false) closeModal();
-    el.stickerPanel.hidden = true;
-    el.callOverlay.hidden = false;
-    el.callTimer.hidden = true;
-    el.callSub.textContent = dir === "in" ? "邀请你" + callTypeName(call.type) : "正在呼叫…";
-    renderCall();
+    calls.push(call);
+    const curFocus = focusedCall();
+    if (dir === "in" && curFocus) {
+      call.minimized = true;
+    } else {
+      if (curFocus) curFocus.minimized = true;
+      focusCallId = call.id;
+      call.minimized = false;
+      if (el.modal.hidden === false) closeModal();
+      el.stickerPanel.hidden = true;
+    }
+    renderCalls();
     if (dir === "out") {
       setTimeout(() => {
-        if (!call || call.state !== "ringing") return;
+        const cur = getCall(call.id);
+        if (!cur || cur.state !== "ringing") return;
         const r = Math.random();
-        const ans = S().aiAnswerChance;
-        if (r < ans) connectCall();
-        else if (r < ans + (1 - ans) * 0.6) {
-          call.state = "rejected";
-          el.callSub.textContent = pickOne(DATA.DECLINE_LINES);
-          pushMsg({ role: "sys", kind: "note", text: state.peer.name + " 拒绝了你的" + callTypeName(call.type) + "邀请" });
-          renderChat();
-          setTimeout(() => endCall(), 1800);
+        const ans = cur.settings.aiAnswerChance != null ? Number(cur.settings.aiAnswerChance) : 0.7;
+        if (r < ans) {
+          connectCall(cur.id);
+        } else if (r < ans + (1 - ans) * 0.6) {
+          cur.state = "rejected";
+          cur.subText = pickOne(DATA.DECLINE_LINES);
+          pushMsgTo(convById(cur.convId), {
+            role: "sys",
+            kind: "note",
+            text: cur.peer.name + " 拒绝了你的" + callTypeName(cur.type) + "邀请"
+          });
+          if (cur.convId === state.id) renderChat();
+          renderCalls();
+          setTimeout(() => endCall(cur.id), 1800);
         } else {
-          call.state = "missed";
-          el.callSub.textContent = "对方无应答…";
-          pushMsg({ role: "sys", kind: "note", text: "未接听 · " + state.peer.name + " 没有接你的" + callTypeName(call.type) });
-          renderChat();
-          setTimeout(() => endCall(), 1600);
+          cur.state = "missed";
+          cur.subText = "对方无应答…";
+          pushMsgTo(convById(cur.convId), {
+            role: "sys",
+            kind: "note",
+            text: "未接听 · " + cur.peer.name + " 没有接你的" + callTypeName(cur.type)
+          });
+          if (cur.convId === state.id) renderChat();
+          renderCalls();
+          setTimeout(() => endCall(cur.id), 1600);
         }
       }, 2400);
     } else {
       call.ringLeft = 16;
       call.tick = setInterval(() => {
-        if (!call) return;
-        if (call.state === "connected") {
-          const t = fmtDur(Date.now() - call.startTs);
-          if (call.minimized) el.bubbleTimer.textContent = t;
-          else {
-            el.callTimer.hidden = false;
-            el.callTimer.textContent = t;
-          }
+        const cur = getCall(call.id);
+        if (!cur) return;
+        if (cur.state !== "ringing") {
+          clearInterval(cur.tick);
+          cur.tick = null;
           return;
         }
-        call.ringLeft--;
-        el.callSub.textContent = "邀请你" + callTypeName(call.type) + " · " + call.ringLeft + "s";
-        if (call.minimized) el.bubbleTimer.textContent = "呼叫中 " + call.ringLeft + "s";
-        if (call.ringLeft <= 0) {
-          pushMsg({ role: "sys", kind: "note", text: "错过通话 · " + state.peer.name + " 给你拨打了" + callTypeName(call.type) });
-          endCall("missed");
+        cur.ringLeft--;
+        if (cur.ringLeft <= 0) {
+          cur.state = "missed";
+          pushMsgTo(convById(cur.convId), {
+            role: "sys",
+            kind: "note",
+            text: "错过通话 · " + cur.peer.name + " 给你拨打了" + callTypeName(cur.type)
+          });
+          endCall(cur.id, "missed");
+          return;
         }
+        if (focusCallId === cur.id) el.callSub.textContent = "邀请你" + callTypeName(cur.type) + " · " + cur.ringLeft + "s";
+        const b = el.callBubbles ? el.callBubbles.querySelector('[data-call-id="' + cur.id + '"] .bb-time') : null;
+        if (b) b.textContent = "呼叫中 " + cur.ringLeft + "s";
       }, 1000);
     }
   }
@@ -3277,164 +3370,276 @@ if (m.kind === "pat") {
     return t === "video" ? "视频通话" : "语音通话";
   }
 
-  function connectCall() {
-    if (!call) return;
+  function connectCall(id) {
+    const call = id ? getCall(id) : focusedCall();
+    if (!call || call.state !== "ringing") return;
     call.state = "connected";
     call.startTs = Date.now();
-    el.callSub.textContent = callTypeName(call.type);
-    el.callTimer.hidden = false;
-    el.callTimer.textContent = "00:00";
-    renderCall();
+    call.subText = "";
     clearInterval(call.tick);
     call.tick = null;
+    const curFocus = focusedCall();
+    if (curFocus && curFocus.id !== call.id) curFocus.minimized = true;
+    focusCallId = call.id;
+    call.minimized = false;
     call.tick = setInterval(() => {
-      if (!call || call.state !== "connected") return;
-      const t = fmtDur(Date.now() - call.startTs);
-      if (call.minimized) el.bubbleTimer.textContent = t;
-      else el.callTimer.textContent = t;
-    }, 300);
-    clearTimeout(call.hangTimer);
-    call.hangTimer = null;
-    const chance = S().peerHangupChance != null ? S().peerHangupChance : 0.05;
+      const cur = getCall(call.id);
+      if (!cur || cur.state !== "connected") return;
+      const t = fmtDur(Date.now() - cur.startTs);
+      if (focusCallId === cur.id) {
+        el.callTimer.hidden = false;
+        el.callTimer.textContent = t;
+      }
+      const b = el.callBubbles ? el.callBubbles.querySelector('[data-call-id="' + cur.id + '"] .bb-time') : null;
+      if (b) b.textContent = t;
+    }, 500);
+    renderCalls();
+    const chance = call.settings.peerHangupChance != null ? Number(call.settings.peerHangupChance) : 0.05;
     if (Math.random() < chance) {
       call.hangTimer = setTimeout(() => {
-        if (!call || call.state !== "connected") return;
-        const dur = fmtDur(Date.now() - call.startTs);
-        pushMsg({
+        const cur = getCall(call.id);
+        if (!cur || cur.state !== "connected") return;
+        const dur = fmtDur(Date.now() - cur.startTs);
+        pushMsgTo(convById(cur.convId), {
           role: "sys",
           kind: "note",
-          text: state.peer.name + " 挂断了" + callTypeName(call.type) + " · 时长 " + dur
+          text: cur.peer.name + " 挂断了" + callTypeName(cur.type) + " · 时长 " + dur
         });
-        call.state = "peer-hangup";
-        endCall();
-        toast(state.peer.name + " 挂断了通话");
+        cur.state = "peer-hangup";
+        endCall(cur.id);
+        toast(cur.peer.name + " 挂断了通话");
       }, randInt(20000, 120000));
     }
   }
 
-  function endCall(reason) {
+  function endCall(id, reason) {
+    const call = id ? getCall(id) : focusedCall();
     if (!call) return;
     clearInterval(call.tick);
     clearTimeout(call.hangTimer);
+    const conv = convById(call.convId);
     if (call.state === "connected") {
       const dur = fmtDur(Date.now() - call.startTs);
-      pushMsg({ role: "sys", kind: "note", text: "通话结束 · " + callTypeName(call.type) + " " + dur });
+      pushMsgTo(conv, { role: "sys", kind: "note", text: "通话结束 · " + callTypeName(call.type) + " " + dur });
     } else if (call.state === "ringing" && call.dir === "in") {
-      pushMsg({ role: "sys", kind: "note", text: "已挂断 · 未接听" + state.peer.name + "的" + callTypeName(call.type) });
+      pushMsgTo(conv, { role: "sys", kind: "note", text: "已挂断 · 未接听" + call.peer.name + "的" + callTypeName(call.type) });
     }
-    call = null;
-    el.callOverlay.hidden = true;
-    el.callBubble.hidden = true;
-    renderAll();
-    if (reason === "missed") toast("错过了 " + state.peer.name + " 的通话");
+    calls = calls.filter(c => c.id !== call.id);
+    if (focusCallId === call.id) focusCallId = null;
+    renderCalls();
+    if (conv && conv.id === state.id) renderChat();
+    if (reason === "missed") toast("错过了 " + call.peer.name + " 的通话");
   }
 
-  function minimizeCall() {
+  function clearCallSessions() {
+    calls.forEach(c => {
+      clearInterval(c.tick);
+      clearTimeout(c.hangTimer);
+    });
+    calls = [];
+    focusCallId = null;
+    renderCalls();
+  }
+
+  function minimizeCall(id) {
+    const call = id ? getCall(id) : focusedCall();
     if (!call) return;
+    if (focusCallId === call.id) focusCallId = null;
     call.minimized = true;
-    el.callOverlay.hidden = true;
-    el.callBubble.hidden = false;
-    const other = state.peer;
-    el.bubbleName.textContent = other.name;
-    el.bubbleAvatar.innerHTML = other.avatar
-      ? '<img src="' + esc(other.avatar) + '" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">'
-      : esc(other.emoji || "🌙");
-    el.bubbleTimer.textContent = call.state === "connected" ? fmtDur(Date.now() - call.startTs) : "呼叫中";
-    positionBubble();
+    if (!call.pos) call.pos = defaultCallBubblePos(calls.filter(c => c.minimized).length - 1);
+    renderCalls();
   }
 
-  function restoreCall() {
+  function restoreCall(id) {
+    const call = id ? getCall(id) : focusedCall();
     if (!call) return;
+    const curFocus = focusedCall();
+    if (curFocus && curFocus.id !== call.id) curFocus.minimized = true;
+    focusCallId = call.id;
     call.minimized = false;
-    el.callBubble.hidden = true;
-    el.callOverlay.hidden = false;
-    renderCall();
+    if (el.modal.hidden === false) closeModal();
+    el.stickerPanel.hidden = true;
+    renderCalls();
   }
 
-  function positionBubble() {
-    const b = el.callBubble;
-    const w = b.offsetWidth || 170;
-    const h = b.offsetHeight || 52;
-    const pos = state.callPos || { x: 16, y: window.innerHeight - 140 };
-    const x = clamp(pos.x, 8, Math.max(8, window.innerWidth - w - 8));
-    const y = clamp(pos.y, 8, Math.max(8, window.innerHeight - h - 8));
-    b.style.left = x + "px";
-    b.style.top = y + "px";
-    state.callPos = { x: x, y: y };
+  function defaultCallBubblePos(index) {
+    const w = 196;
+    const h = 56;
+    const x = window.innerWidth - w - 16;
+    const y = window.innerHeight - 16 - (index + 1) * (h + 10);
+    return { x: Math.max(8, x), y: Math.max(8, y) };
   }
 
-  function bindCallBubble() {
-    const b = el.callBubble;
-    let dragging = false;
-    let moved = false;
-    let sx = 0;
-    let sy = 0;
-    let ox = 0;
-    let oy = 0;
-    b.addEventListener("pointerdown", ev => {
-      if (ev.target.closest(".bb-hang")) return;
-      dragging = true;
-      moved = false;
-      sx = ev.clientX;
-      sy = ev.clientY;
-      const rect = b.getBoundingClientRect();
-      ox = rect.left;
-      oy = rect.top;
-      try {
-        if (b.setPointerCapture) b.setPointerCapture(ev.pointerId);
-      } catch (e) {
-        /* ignore */
-      }
-    });
-    b.addEventListener("pointermove", ev => {
-      if (!dragging) return;
-      const dx = ev.clientX - sx;
-      const dy = ev.clientY - sy;
-      if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
-      b.style.left = clamp(ox + dx, 8, window.innerWidth - b.offsetWidth - 8) + "px";
-      b.style.top = clamp(oy + dy, 8, window.innerHeight - b.offsetHeight - 8) + "px";
-    });
-    const stop = ev => {
-      if (!dragging) return;
-      dragging = false;
-      const rect = b.getBoundingClientRect();
-      state.callPos = { x: rect.left, y: rect.top };
-      persist();
-      if (!moved) restoreCall();
-    };
-    b.addEventListener("pointerup", stop);
-    b.addEventListener("pointercancel", () => {
-      dragging = false;
-    });
-    $("#bubbleHang").addEventListener("click", ev => {
-      ev.stopPropagation();
-      endCall();
-    });
-    window.addEventListener("resize", () => {
-      if (call && call.minimized) positionBubble();
-    });
+  function ensureCallPos(call, index) {
+    if (!call.pos) call.pos = defaultCallBubblePos(index);
+    const w = 196;
+    const h = 56;
+    call.pos.x = clamp(call.pos.x, 8, Math.max(8, window.innerWidth - w - 8));
+    call.pos.y = clamp(call.pos.y, 8, Math.max(8, window.innerHeight - h - 8));
+    return call.pos;
   }
 
-  function renderCall() {
-    if (!call) return;
-    const person = call.dir === "in" ? state.peer : state.user;
-    el.callName.textContent = person.name;
-    el.callAvatar.innerHTML = person.avatar
-      ? '<img src="' + esc(person.avatar) + '" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">'
-      : esc(person.emoji || "🌙");
+  function callBubbleHTML(call) {
+    const who = callPeerView(call);
+    const pos = ensureCallPos(call, calls.filter(c => c.minimized).indexOf(call));
+    const time =
+      call.state === "connected"
+        ? fmtDur(Date.now() - call.startTs)
+        : call.subText || (call.dir === "in" ? "邀请你" + callTypeName(call.type) : "呼叫中");
+    const accept =
+      call.state === "ringing" && call.dir === "in"
+        ? '<button class="bb-accept" data-call-accept="' + esc(call.id) + '" title="接听">✓</button>'
+        : "";
+    const avatar = who.avatar
+      ? '<img class="avatar" src="' + esc(who.avatar) + '" alt="" />'
+      : '<span class="avatar txt">' + esc(who.emoji || "🌙") + "</span>";
+    return (
+      '<div class="call-bubble" data-call-id="' + esc(call.id) + '" style="left:' + pos.x + "px;top:" + pos.y + 'px">' +
+      avatar +
+      '<div class="bb-info"><div class="bb-name">' + esc(who.name) + '</div><div class="bb-time">' + esc(time) + "</div></div>" +
+      accept +
+      '<button class="bb-hang" data-call-hang="' + esc(call.id) + '" title="挂断">✕</button>' +
+      "</div>"
+    );
+  }
+
+  function renderFocusedCall(call) {
+    const who = callPeerView(call);
+    el.callName.textContent = who.name;
+    el.callAvatar.innerHTML = who.avatar
+      ? '<img src="' + esc(who.avatar) + '" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">'
+      : esc(who.emoji || "🌙");
     el.selfPreviewImg.innerHTML = state.user.avatar
       ? '<img src="' + esc(state.user.avatar) + '" alt="" style="width:100%;height:100%;object-fit:cover">'
       : '<span style="font-size:34px">' + esc(state.user.emoji || "🌸") + "</span>";
     el.callZoom.value = call.zoom;
     el.callAvaWrap.style.transform = "scale(" + call.zoom / 100 + ")";
     el.callAvaWrap.classList.toggle("ringing", call.state === "ringing");
-    el.btnAnswer.hidden = call.state !== "ringing" || call.dir !== "in";
-    el.hangupLabel.textContent = call.state === "ringing" && call.dir === "in" ? "挂断" : call.state === "connected" ? "结束" : "取消";
+    el.btnAnswer.hidden = !(call.state === "ringing" && call.dir === "in");
+    el.hangupLabel.textContent =
+      call.state === "ringing" && call.dir === "in" ? "挂断" : call.state === "connected" ? "结束" : "取消";
     el.selfPreview.hidden = !call.video;
     el.btnVideo.classList.toggle("on", call.video);
     el.btnMute.classList.toggle("on", call.muted);
     el.btnSpeaker.classList.toggle("on", call.speaker);
-    if (call.state === "ringing" && call.dir === "in") el.callSub.textContent = "邀请你" + callTypeName(call.type);
+    if (call.state === "connected") {
+      el.callTimer.hidden = false;
+      el.callTimer.textContent = fmtDur(Date.now() - call.startTs);
+      el.callSub.textContent = callTypeName(call.type);
+    } else {
+      el.callTimer.hidden = true;
+      if (call.dir === "in") {
+        el.callSub.textContent =
+          call.state === "ringing" ? "邀请你" + callTypeName(call.type) : call.subText || callTypeName(call.type);
+      } else {
+        el.callSub.textContent = call.state === "ringing" ? "正在呼叫…" : call.subText || callTypeName(call.type);
+      }
+    }
+  }
+
+  function renderCalls() {
+    const focused = focusedCall();
+    if (focused) {
+      el.callOverlay.hidden = false;
+      renderFocusedCall(focused);
+    } else {
+      el.callOverlay.hidden = true;
+    }
+    if (!el.callBubbles) return;
+    const minimized = calls.filter(c => c.minimized);
+    el.callBubbles.innerHTML = minimized.map(callBubbleHTML).join("");
+  }
+
+  function bindCallBubbles() {
+    if (!el.callBubbles) return;
+    let drag = null;
+    el.callBubbles.addEventListener("pointerdown", ev => {
+      if (ev.target.closest("button")) return;
+      const bubble = ev.target.closest(".call-bubble");
+      if (!bubble) return;
+      const call = getCall(bubble.dataset.callId);
+      if (!call) return;
+      if (!call.pos) {
+        call.pos = { x: parseFloat(bubble.style.left) || 16, y: parseFloat(bubble.style.top) || 16 };
+      }
+      drag = {
+        id: call.id,
+        el: bubble,
+        sx: ev.clientX,
+        sy: ev.clientY,
+        ox: call.pos.x,
+        oy: call.pos.y,
+        moved: false
+      };
+      try {
+        if (bubble.setPointerCapture) bubble.setPointerCapture(ev.pointerId);
+      } catch (e) {}
+      ev.preventDefault();
+    });
+    el.callBubbles.addEventListener("pointermove", ev => {
+      if (!drag) return;
+      const call = getCall(drag.id);
+      if (!call) return;
+      const dx = ev.clientX - drag.sx;
+      const dy = ev.clientY - drag.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
+      const w = drag.el.offsetWidth || 196;
+      const h = drag.el.offsetHeight || 56;
+      call.pos = {
+        x: clamp(drag.ox + dx, 8, Math.max(8, window.innerWidth - w - 8)),
+        y: clamp(drag.oy + dy, 8, Math.max(8, window.innerHeight - h - 8))
+      };
+      drag.el.style.left = call.pos.x + "px";
+      drag.el.style.top = call.pos.y + "px";
+    });
+    const stop = () => {
+      if (!drag) return;
+      const moved = drag.moved;
+      const id = drag.id;
+      drag = null;
+      if (!moved) restoreCall(id);
+    };
+    el.callBubbles.addEventListener("pointerup", stop);
+    el.callBubbles.addEventListener("pointercancel", () => {
+      drag = null;
+    });
+    el.callBubbles.addEventListener("click", ev => {
+      const acc = ev.target.closest("[data-call-accept]");
+      if (acc) {
+        ev.stopPropagation();
+        connectCall(acc.dataset.callAccept);
+        return;
+      }
+      const hang = ev.target.closest("[data-call-hang]");
+      if (hang) {
+        ev.stopPropagation();
+        endCall(hang.dataset.callHang);
+        return;
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (!calls.length) return;
+      calls.forEach((c, i) => {
+        if (c.minimized) ensureCallPos(c, i);
+      });
+      renderCalls();
+    });
+  }
+
+  function pushMsgTo(conv, msg) {
+    if (!conv) return null;
+    msg.id = msg.id || uid();
+    msg.ts = msg.ts || Date.now();
+    if (msg.fav === undefined) msg.fav = false;
+    if (msg.recalled === undefined) msg.recalled = false;
+    const bg = conv.id !== state.id;
+    if (msg.role === "ai" && (bg || !chatOpen)) conv.unread = (conv.unread || 0) + 1;
+    conv.messages.push(msg);
+    if (conv.messages.length > 800) conv.messages.splice(0, conv.messages.length - 800);
+    persist();
+    refreshHomeLight(bg || msg.role === "ai");
+    updateHomeBadges();
+    return msg;
   }
 
   /* ===================== 表情面板 ===================== */
@@ -4345,7 +4550,6 @@ if (m.kind === "pat") {
   function openChat(id) {
     const conv = convById(id);
     if (!conv) return;
-    if (call) endCall();
     if (!el.modal.hidden) closeModal();
     el.stickerPanel.hidden = true;
     hideMomentDetail();
@@ -4367,7 +4571,7 @@ if (m.kind === "pat") {
   }
 
   function resetActiveTimers() {
-    ["reply", "proactive", "call", "letter", "mood", "letterReply", "quizReply"].forEach(k => {
+    ["reply", "proactive", "call", "letter", "moment", "mood", "letterReply", "quizReply"].forEach(k => {
       clearTimeout(handles[k]);
       handles[k] = null;
     });
@@ -4421,7 +4625,11 @@ if (m.kind === "pat") {
     Store.all()
       .slice()
       .forEach(conv => {
-        setTimeout(() => reactToMoment(mid, conv.id), randInt(3500, 14000));
+        const s = conv.settings || {};
+        const mn = clamp(Number(s.momentInteractMin != null ? s.momentInteractMin : 0.1), 0.1, 720);
+        const mx = clamp(Math.max(mn, Number(s.momentInteractMax != null ? s.momentInteractMax : mn)), 0.1, 720);
+        const delay = Math.max(1000, Math.round(rand(mn * 60000, mx * 60000)));
+        setTimeout(() => reactToMoment(mid, conv.id), delay);
       });
   }
 
@@ -4748,8 +4956,14 @@ if (m.kind === "pat") {
   }
 
   function scheduleMomentReply(mid, convId, parentId) {
+    const target = convById(convId);
+    if (!target) return;
+    const s = target.settings || {};
+    const mn = clamp(Number(s.momentReplyMin != null ? s.momentReplyMin : 0.1), 0.1, 720);
+    const mx = clamp(Math.max(mn, Number(s.momentReplyMax != null ? s.momentReplyMax : mn)), 0.1, 720);
     const n = randInt(1, 3);
     for (let i = 0; i < n; i++) {
+      const delay = Math.max(1000, Math.round(rand(mn * 60000, mx * 60000))) + i * randInt(1500, 4000);
       setTimeout(() => {
         const conv = convById(convId);
         const m = (state.moments || []).filter(x => x.id === mid)[0];
@@ -4777,19 +4991,15 @@ if (m.kind === "pat") {
         });
         persist();
         refreshDiscoverIfIdle();
-      }, randInt(2200, 5200) + i * randInt(1400, 3800));
+      }, delay);
     }
   }
 
-  function maybeCharacterMoment() {
-    if (document.hidden) return;
-    const convs = Store.all().filter(c => !(c.settings && c.settings.momentAutoOn === false));
-    if (!convs.length) return;
-    if (Math.random() > 0.16) return;
-    const conv = pickOne(convs);
+  function createCharacterMoment(conv) {
+    if (!conv) return null;
     const source = Array.isArray(conv.momentTexts) && conv.momentTexts.length ? conv.momentTexts : Store.defaultMomentTexts();
     const pool = source.map(cardText).filter(Boolean);
-    if (!pool.length) return;
+    if (!pool.length) return null;
     const text = pickOne(pool);
     const m = {
       id: uid(),
@@ -4805,7 +5015,7 @@ if (m.kind === "pat") {
     };
     state.moments.push(m);
     persist();
-    if (!el.home.hidden && homeTab === "discover" && el.momentDetail.hidden) {
+    if (!el.home.hidden && homeTab === "discover" && (!el.momentDetail || el.momentDetail.hidden)) {
       m.read = true;
       persist();
       refreshDiscoverIfIdle();
@@ -4813,6 +5023,7 @@ if (m.kind === "pat") {
       updateHomeBadges();
       showNotice("朋友圈有新动态", conv.peer.name + " 发了一条朋友圈", false);
     }
+    return m;
   }
 
   function openNewConv() {
@@ -4883,7 +5094,15 @@ if (m.kind === "pat") {
     }
     if (!confirm("删除与「" + conv.peer.name + "」的会话？\n聊天记录、字库、设置都会一起删除，且不可恢复。")) return;
     const active = Store.activeId() === id;
-    if (active && call) endCall();
+    calls
+      .filter(c => c.convId === id)
+      .forEach(c => {
+        clearInterval(c.tick);
+        clearTimeout(c.hangTimer);
+        calls = calls.filter(x => x.id !== c.id);
+        if (focusCallId === c.id) focusCallId = null;
+      });
+    renderCalls();
     if (active && chatOpen) {
       chatOpen = false;
       el.app.hidden = true;
@@ -5065,7 +5284,7 @@ if (m.kind === "pat") {
     $("#btnLetterTop").addEventListener("click", openLetter);
     $("#btnDates").addEventListener("click", openDates);
     $("#btnQuiz").addEventListener("click", openQuiz);
-    $("#btnCall").addEventListener("click", () => (call ? null : startCall("out")));
+    $("#btnCall").addEventListener("click", () => startCall("out", undefined, state));
     $("#btnDiary").addEventListener("click", openDiary);
     $("#btnFav").addEventListener("click", openFav);
     $("#btnMore").addEventListener("click", () => {
@@ -5079,7 +5298,7 @@ if (m.kind === "pat") {
         const q = b.dataset.quick;
         if (q === "letter") openLetter();
         if (q === "pat") doUserPat();
-        if (q === "call") startCall("out");
+        if (q === "call") startCall("out", undefined, state);
         if (q === "sticker") toggleStickerPanel("emoji");
         if (q === "diary") openDiary();
         if (q === "fav") openFav();
@@ -5108,10 +5327,11 @@ if (m.kind === "pat") {
     const mnBox = $("#miniNotice");
     if (mnBox) mnBox.addEventListener("click", ev => { if (ev.target.closest(".mn-x")) mnBox.hidden = true; });
     el.callOverlay.addEventListener("click", ev => {
-      if (ev.target === el.callOverlay && call && call.state === "connected") minimizeCall();
+      const c = focusedCall();
+      if (ev.target === el.callOverlay && c && c.state === "connected") minimizeCall(c.id);
     });
-    $("#btnMinCall").addEventListener("click", minimizeCall);
-    bindCallBubble();
+    $("#btnMinCall").addEventListener("click", () => minimizeCall());
+    bindCallBubbles();
     el.emojiGrid.addEventListener("click", ev => {
       const del = ev.target.closest("[data-del-emoji]");
       if (del) {
@@ -5326,41 +5546,42 @@ if (m.kind === "pat") {
       if (s) onSettingInput(s);
     });
 
-    $("#btnAnswer").addEventListener("click", () => {
-      if (!call) return;
-      connectCall();
-    });
+    $("#btnAnswer").addEventListener("click", () => connectCall());
     $("#btnHangup").addEventListener("click", () => endCall());
     $("#btnMute").addEventListener("click", () => {
-      if (!call) return;
-      call.muted = !call.muted;
-      renderCall();
+      const c = focusedCall();
+      if (!c) return;
+      c.muted = !c.muted;
+      renderCalls();
     });
     $("#btnSpeaker").addEventListener("click", () => {
-      if (!call) return;
-      call.speaker = !call.speaker;
-      renderCall();
+      const c = focusedCall();
+      if (!c) return;
+      c.speaker = !c.speaker;
+      renderCalls();
     });
     $("#btnVideo").addEventListener("click", () => {
-      if (!call) return;
-      call.video = !call.video;
-      if (call.video) call.type = "video";
-      el.callSub.textContent = call.state === "connected" ? callTypeName(call.type) : el.callSub.textContent;
-      renderCall();
+      const c = focusedCall();
+      if (!c) return;
+      c.video = !c.video;
+      if (c.video) c.type = "video";
+      renderCalls();
     });
     el.callZoom.addEventListener("input", () => {
-      if (!call) return;
-      call.zoom = Number(el.callZoom.value);
-      el.callAvaWrap.style.transform = "scale(" + call.zoom / 100 + ")";
+      const c = focusedCall();
+      if (!c) return;
+      c.zoom = Number(el.callZoom.value);
+      el.callAvaWrap.style.transform = "scale(" + c.zoom / 100 + ")";
     });
     el.callOverlay.addEventListener(
       "wheel",
       ev => {
-        if (!call) return;
+        const c = focusedCall();
+        if (!c) return;
         ev.preventDefault();
-        call.zoom = clamp(call.zoom - Math.sign(ev.deltaY) * 8, 50, 160);
-        el.callZoom.value = call.zoom;
-        el.callAvaWrap.style.transform = "scale(" + call.zoom / 100 + ")";
+        c.zoom = clamp(c.zoom - Math.sign(ev.deltaY) * 8, 50, 160);
+        el.callZoom.value = c.zoom;
+        el.callAvaWrap.style.transform = "scale(" + c.zoom / 100 + ")";
       },
       { passive: false }
     );
@@ -5379,11 +5600,7 @@ if (m.kind === "pat") {
     });
     window.addEventListener("beforeunload", () => Store.save());
     document.addEventListener("visibilitychange", () => {
-      if (call && call.state === "connected") {
-        const t = fmtDur(Date.now() - call.startTs);
-        if (call.minimized) el.bubbleTimer.textContent = t;
-        else el.callTimer.textContent = t;
-      }
+      if (!document.hidden && calls.length) renderCalls();
     });
   }
 
@@ -6245,6 +6462,7 @@ if (m.kind === "pat") {
         try {
           const data = JSON.parse(fr.result);
           if (!data || typeof data !== "object") throw new Error("bad");
+          clearCallSessions();
           Store.replaceRoot(data);
           state = Store.get();
           resetMomentManagerState();
@@ -6496,7 +6714,6 @@ if (m.kind === "pat") {
     showOpening();
     if (!S().opening) setTimeout(() => checkImportantToday(false), 900);
     setInterval(checkDayRollover, 30000);
-    setInterval(maybeCharacterMoment, 45000);
     setInterval(() => {
       if (document.hidden || !el || !el.home || el.home.hidden || homeTab !== "contacts") return;
       $$("#homeBody .contact-row").forEach(row => {

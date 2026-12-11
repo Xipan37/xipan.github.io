@@ -29,6 +29,24 @@ const Store = (function () {
     ];
   }
 
+  const REMOVED_MOMENT_PREFIXES = [
+    "今天在录音棚练习新歌",
+    "颜料又用完了",
+    "昨晚尝试了一家新开的素食餐厅",
+    "最近幸城古玩街的夜市又要整顿了"
+  ];
+
+  function isRemovedMomentText(t) {
+    const text = typeof t === "string" ? t : t && t.text != null ? t.text : "";
+    const s = String(text).trim();
+    return REMOVED_MOMENT_PREFIXES.some(p => s.indexOf(p) === 0);
+  }
+
+  function cleanRemovedMomentTexts(conv) {
+    if (!conv || !Array.isArray(conv.momentTexts)) return;
+    conv.momentTexts = conv.momentTexts.filter(t => !isRemovedMomentText(t));
+  }
+
   function normalizeMomentTexts(saved, groups) {
     const list = Array.isArray(saved) ? saved : [];
     const seen = new Set();
@@ -93,8 +111,15 @@ const Store = (function () {
       moodHours: 1,
       moodChange: 0.7,
       momentAutoOn: true,
+      momentMin: 10,
+      momentMax: 1440,
+      momentChance: 0.6,
+      momentInteractMin: 0.1,
+      momentInteractMax: 5,
       momentLikeChance: 0.4,
       momentCommentChance: 0.45,
+      momentReplyMin: 0.1,
+      momentReplyMax: 5,
       momentReplyChance: 0.72,
       opening: true,
       openingStyle: "orb",
@@ -195,7 +220,8 @@ const Store = (function () {
       conversations: [conv],
       activeId: conv.id,
       moments: [],
-      interactions: []
+      interactions: [],
+      momentCleanup: true
     };
   }
 
@@ -364,6 +390,7 @@ const Store = (function () {
     const interactions = Array.isArray(saved.interactions)
       ? saved.interactions.filter(x => x && x.ts).map(normalizeInteraction)
       : [];
+    if (!saved.momentCleanup) convs.forEach(cleanRemovedMomentTexts);
     return {
       version: 3,
       user: user,
@@ -371,7 +398,8 @@ const Store = (function () {
       conversations: convs,
       activeId: activeId,
       moments: moments,
-      interactions: interactions
+      interactions: interactions,
+      momentCleanup: true
     };
   }
 
@@ -381,6 +409,7 @@ const Store = (function () {
       delete convSaved[k];
     });
     const conv = normalizeConv(convSaved);
+    cleanRemovedMomentTexts(conv);
     return {
       version: 3,
       user: Object.assign({ name: "我", avatar: "", emoji: "🌸" }, old.user || {}),
@@ -388,7 +417,8 @@ const Store = (function () {
       conversations: [conv],
       activeId: conv.id,
       moments: [],
-      interactions: []
+      interactions: [],
+      momentCleanup: true
     };
   }
 

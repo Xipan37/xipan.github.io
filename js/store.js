@@ -338,6 +338,8 @@ const Store = (function () {
       avatar: m.avatar || "",
       emoji: m.emoji || "",
       text: String(m.text == null ? "" : m.text),
+      img: typeof m.img === "string" ? m.img : "",
+      mediaKind: m.mediaKind === "sticker" ? "sticker" : m.img ? "image" : "",
       ts: m.ts || Date.now(),
       likes: Array.isArray(m.likes)
         ? m.likes
@@ -386,7 +388,7 @@ const Store = (function () {
     const ids = convs.map(c => c.id);
     let activeId = saved.activeId;
     if (ids.indexOf(activeId) < 0) activeId = convs[convs.length - 1].id;
-    const moments = Array.isArray(saved.moments) ? saved.moments.filter(m => m && m.text != null).map(normalizeMoment) : [];
+    const moments = Array.isArray(saved.moments) ? saved.moments.filter(m => m && (m.text != null || m.img)).map(normalizeMoment) : [];
     const interactions = Array.isArray(saved.interactions)
       ? saved.interactions.filter(x => x && x.ts).map(normalizeInteraction)
       : [];

@@ -47,6 +47,8 @@
   let chatOpen = false;
   let homeTab = "chat";
   let momentDraft = "";
+  let momentDraftMedia = null;
+  let momentMediaPane = null;
   let detailMomentId = null;
   let detailCommentDraft = "";
   let detailReplyTo = null;
@@ -3063,6 +3065,7 @@ if (m.kind === "pat") {
   }
 
   function checkDayRollover() {
+    if (!chatOpen) return;
     const k = dateKey(Date.now());
     if (state.dayFlags[k]) return;
     state.dayFlags[k] = true;
@@ -4416,6 +4419,16 @@ if (m.kind === "pat") {
     );
   }
 
+  function momentMediaHTML(m, cls) {
+    if (!m.img) return "";
+    const sticker = m.mediaKind === "sticker";
+    return (
+      '<div class="moment-media' + (sticker ? " is-sticker" : "") + (cls ? " " + cls : "") + '">' +
+      '<img src="' + esc(m.img) + '" alt="" />' +
+      "</div>"
+    );
+  }
+
   function momentFeedHTML(m) {
     const who = momentAuthor(m);
     const count = (m.comments || []).length;
@@ -4425,7 +4438,8 @@ if (m.kind === "pat") {
       '<div class="mf-main">' +
       '<div class="mf-name">' + esc(who.name) + "</div>" +
       '<div class="mf-card">' +
-      '<div class="mf-text">' + esc(m.text) + "</div>" +
+      (m.text ? '<div class="mf-text">' + esc(m.text) + "</div>" : "") +
+      momentMediaHTML(m, "mf-media") +
       '<div class="mf-foot"><span class="mf-time">' + esc(fmtMomentFull(m.ts)) + "</span>" +
       '<span class="mf-cmt"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 1-2z"/></svg>' +
       count + "</span></div>" +
@@ -4567,7 +4581,10 @@ if (m.kind === "pat") {
     el.app.hidden = false;
     persist();
     updateHomeBadges();
-    setTimeout(() => renderChat(true), 30);
+    setTimeout(() => {
+      renderChat(true);
+      checkDayRollover();
+    }, 30);
   }
 
   function resetActiveTimers() {
@@ -4596,8 +4613,9 @@ if (m.kind === "pat") {
 
   function postMoment() {
     const text = String(momentDraft || "").trim();
-    if (!text) {
-      toast("写点什么吧~");
+    const media = momentDraftMedia && momentDraftMedia.src ? momentDraftMedia : null;
+    if (!text && !media) {
+      toast("写点什么或选张图片吧~");
       return false;
     }
     const m = {
@@ -4607,6 +4625,8 @@ if (m.kind === "pat") {
       avatar: state.user.avatar,
       emoji: state.user.emoji || "🌸",
       text: text,
+      img: media ? media.src : "",
+      mediaKind: media ? media.kind : "",
       ts: Date.now(),
       likes: [],
       comments: [],
@@ -4614,6 +4634,8 @@ if (m.kind === "pat") {
     };
     state.moments.push(m);
     momentDraft = "";
+    momentDraftMedia = null;
+    momentMediaPane = null;
     persist();
     renderHome();
     toast("已发布，梦角们可能会来互动");
@@ -4784,7 +4806,8 @@ if (m.kind === "pat") {
       '<div class="md-scroll"><div class="md-content">' +
       '<div class="md-content-top"><span class="md-time">' + esc(fmtMomentFull(m.ts)) + '</span>' +
       '<button class="md-heart' + (liked ? " on" : "") + '" data-mact="mdLike">' + (liked ? "❤" : "♡") + "</button></div>" +
-      '<div class="md-text">' + esc(m.text) + "</div>" +
+      (m.text ? '<div class="md-text">' + esc(m.text) + "</div>" : "") +
+      momentMediaHTML(m, "md-media") +
       '<div class="md-tag">🌿 笔记</div>' +
       "</div>" +
       '<div class="md-comments">' +
@@ -4936,23 +4959,107 @@ if (m.kind === "pat") {
     toast("已删除");
   }
 
+  function momentDraftMediaHTML() {
+    if (!momentDraftMedia) return "";
+    const sticker = momentDraftMedia.kind === "sticker";
+    return (
+      '<div class="moment-draft-media' + (sticker ? " is-sticker" : "") + '">' +
+      '<img src="' + esc(momentDraftMedia.src) + '" alt="" />' +
+      "</div>"
+    );
+  }
+
+  function momentMediaPaneHTML() {
+    if (!momentMediaPane) return "";
+    const sticker = momentMediaPane === "sticker";
+    const items = sticker ? state.customStickers : state.images;
+    const grid = items.length
+      ? items
+          .map((it, i) => {
+            const attr = sticker ? "data-moment-sticker" : "data-moment-image";
+            return (
+              '<button class="mm-item' + (sticker ? " is-sticker" : "") + '" ' + attr + '="' + i + '">' +
+              '<img src="' + esc(it.src) + '" alt="" /></button>'
+            );
+          })
+          .join("")
+      : '<div class="mm-empty">' +
+        (sticker ? "还没有自定义表情包，点下方按钮添加" : "还没有聊天图片，点下方按钮添加") +
+        "</div>";
+    return (
+      '<div class="moment-media-pane">' +
+      '<div class="mm-head"><span>选择' + (sticker ? "表情包" : "图片") + "</span>" +
+      '<button class="btn tiny ghost" data-act="momentMediaClose">收起</button></div>' +
+      '<div class="mm-grid">' + grid + "</div>" +
+      '<button class="btn tiny block" data-act="' +
+      (sticker ? "momentUploadSticker" : "momentUploadImage") +
+      '">＋ ' +
+      (sticker ? "上传表情包" : "上传图片") +
+      "</button>" +
+      "</div>"
+    );
+  }
+
   function momentComposeHTML() {
     return (
       '<div class="card-box"><div class="avatar-edit" style="margin-bottom:10px">' +
       avatarHTML(state.user, "edit", "🌸") + '<div class="note" style="margin:0">' + esc(state.user.name) + "</div></div>" +
       '<div class="field"><textarea id="momentDraftInput" maxlength="500" placeholder="这一刻的想法…">' + esc(momentDraft) + "</textarea></div>" +
-      '<div class="note">发布后所有梦角都可能来点赞或评论。</div></div>' +
+      momentDraftMediaHTML() +
+      '<div class="moment-media-tools">' +
+      '<button class="btn tiny ' + (momentMediaPane === "image" ? "" : "ghost") + '" data-act="momentMediaImage">图片</button>' +
+      '<button class="btn tiny ' + (momentMediaPane === "sticker" ? "" : "ghost") + '" data-act="momentMediaSticker">表情包</button>' +
+      (momentDraftMedia ? '<button class="btn tiny ghost" data-act="momentMediaClear">移除附件</button>' : "") +
+      "</div>" +
+      momentMediaPaneHTML() +
+      '<div class="note">可以只发文字，也可以文字 + 图片/表情包一起发送。发布后所有梦角都可能来点赞或评论。</div></div>' +
       '<button class="btn primary block" data-act="momentPublish">发表</button>'
     );
   }
 
+  function renderMomentCompose(focusText) {
+    openModal("发表朋友圈", momentComposeHTML());
+    if (focusText) {
+      setTimeout(() => {
+        const inp = $("#momentDraftInput");
+        if (inp) inp.focus();
+      }, 80);
+    }
+  }
+
   function openMomentCompose() {
     momentDraft = "";
-    openModal("发表朋友圈", momentComposeHTML());
-    setTimeout(() => {
-      const inp = $("#momentDraftInput");
-      if (inp) inp.focus();
-    }, 80);
+    momentDraftMedia = null;
+    momentMediaPane = null;
+    renderMomentCompose(true);
+  }
+
+  async function momentUploadImage() {
+    const file = await pickFile("image/*");
+    if (!file) return;
+    try {
+      const url = await readImage(file, 900, 0.82);
+      if (!url) return;
+      momentDraftMedia = { kind: "image", src: url };
+      momentMediaPane = null;
+      renderMomentCompose(false);
+    } catch (e) {
+      toast("图片读取失败");
+    }
+  }
+
+  async function momentUploadSticker() {
+    const file = await pickFile("image/*");
+    if (!file) return;
+    try {
+      const url = await readImage(file, 240, 0.85);
+      if (!url) return;
+      momentDraftMedia = { kind: "sticker", src: url };
+      momentMediaPane = null;
+      renderMomentCompose(false);
+    } catch (e) {
+      toast("图片读取失败");
+    }
   }
 
   function scheduleMomentReply(mid, convId, parentId) {
@@ -5968,6 +6075,26 @@ if (m.kind === "pat") {
       renderLetterPanel();
       return;
     }
+    const momentImgPick = ev.target.closest("[data-moment-image]");
+    if (momentImgPick) {
+      const it = state.images[Number(momentImgPick.dataset.momentImage)];
+      if (it) {
+        momentDraftMedia = { kind: "image", src: it.src };
+        momentMediaPane = null;
+        renderMomentCompose(false);
+      }
+      return;
+    }
+    const momentStickerPick = ev.target.closest("[data-moment-sticker]");
+    if (momentStickerPick) {
+      const it = state.customStickers[Number(momentStickerPick.dataset.momentSticker)];
+      if (it) {
+        momentDraftMedia = { kind: "sticker", src: it.src };
+        momentMediaPane = null;
+        renderMomentCompose(false);
+      }
+      return;
+    }
     const act = ev.target.closest("[data-act]");
     if (!act) return;
     const a = act.dataset.act;
@@ -5989,6 +6116,35 @@ if (m.kind === "pat") {
     }
     if (a === "momentPublish") {
       if (postMoment()) closeModal();
+      return;
+    }
+    if (a === "momentMediaImage") {
+      momentMediaPane = momentMediaPane === "image" ? null : "image";
+      renderMomentCompose(false);
+      return;
+    }
+    if (a === "momentMediaSticker") {
+      momentMediaPane = momentMediaPane === "sticker" ? null : "sticker";
+      renderMomentCompose(false);
+      return;
+    }
+    if (a === "momentMediaClose") {
+      momentMediaPane = null;
+      renderMomentCompose(false);
+      return;
+    }
+    if (a === "momentMediaClear") {
+      momentDraftMedia = null;
+      momentMediaPane = null;
+      renderMomentCompose(false);
+      return;
+    }
+    if (a === "momentUploadImage") {
+      momentUploadImage();
+      return;
+    }
+    if (a === "momentUploadSticker") {
+      momentUploadSticker();
       return;
     }
     if (a === "momentBatch") {

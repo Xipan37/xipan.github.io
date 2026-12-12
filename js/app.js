@@ -873,6 +873,7 @@ if (m.kind === "pat") {
     }
     persist();
     renderBadges();
+    refreshHomeLight(true);
     if (!el.modal.hidden && el.modalTitle.textContent === "问卷") renderQuiz();
     showNotice(
       skip ? "梦角弃答了" : "梦角回答了你的问卷",
@@ -957,15 +958,22 @@ if (m.kind === "pat") {
   }
 
   function fireReply() {
-    state.timers.reply = null;
+    const conv = state;
+    conv.timers.reply = null;
+    persist();
     typingOn = true;
-    renderChat();
+    if (conv.id === state.id) renderChat();
     setTimeout(() => {
       typingOn = false;
-      if (Math.random() < S().replyChance) aiReply();
-      else {
-        renderChat();
-        if (Math.random() < 0.35) setTimeout(() => aiPat(false), randInt(30000, 90000));
+      if (conv.id === state.id) renderChat();
+      const s = conv.settings || {};
+      if (Math.random() < (s.replyChance != null ? s.replyChance : 0.75)) {
+        replyToConv(conv);
+        if (conv.id === state.id && Math.random() < (s.patChance != null ? s.patChance : 0.12)) {
+          setTimeout(() => aiPat(false), randInt(1500, 6000));
+        }
+      } else if (conv.id === state.id && Math.random() < 0.35) {
+        setTimeout(() => aiPat(false), randInt(30000, 90000));
       }
     }, randInt(600, 1600));
   }
@@ -1075,6 +1083,253 @@ if (m.kind === "pat") {
     setTimer("mood", Math.max(1, S().moodHours) * 3600000);
     typingOn = false;
     renderChat();
+  }
+
+  /* ===================== 后台消息 / 信件 / 问卷 ===================== */
+
+  function pickCardsFor(conv, n) {
+    const pool = (conv.cards && conv.cards.length ? conv.cards : Store.defaultCards()).map(cardText);
+    const got = pickN(pool, Math.max(1, n || 1));
+    return got.length ? got : ["……"];
+  }
+
+  function buildAiTextFor(conv) {
+    const s = conv.settings || {};
+    if (s.combine) {
+      const mn = s.combineMin != null ? s.combineMin : 1;
+      const mx = Math.max(mn, s.combineMax != null ? s.combineMax : 1);
+      return pickCardsFor(conv, randInt(mn, mx)).join(" ");
+    }
+    return pickCardsFor(conv, Math.random() < 0.22 ? 2 : 1).join("");
+  }
+
+  function lastUserTextFor(conv) {
+    const msgs = conv.messages || [];
+    let seen = 0;
+    for (let i = msgs.length - 1; i >= 0 && seen < 12; i--) {
+      const m = msgs[i];
+      seen++;
+      if (m.role === "me" && m.kind === "text" && !m.recalled && m.text) return m.text.slice(0, 40);
+    }
+    return null;
+  }
+
+  function sendAiToConv(conv, text) {
+    const s = conv.settings || {};
+    if (Math.random() < (s.stickerChance != null ? s.stickerChance : 0.14) && conv.customStickers && conv.customStickers.length) {
+      pushMsgTo(conv, { role: "ai", kind: "sticker", img: pickOne(conv.customStickers).src, text: text || "" });
+    } else {
+      pushMsgTo(conv, { role: "ai", kind: "text", text: text });
+    }
+    if (conv.id === state.id && chatOpen) renderChat();
+  }
+
+  function replyToConv(conv) {
+    if (!conv) return;
+    const s = conv.settings || {};
+    const msg = { role: "ai", kind: "text", text: buildAiTextFor(conv) };
+    const quote = lastUserTextFor(conv);
+    if (quote && Math.random() < (s.quoteChance != null ? s.quoteChance : 0.25)) {
+      msg.quote = { role: "me", name: state.user.name, text: quote };
+    }
+    let fused = false;
+    if (Math.random() < (s.stickerChance != null ? s.stickerChance : 0.14) && conv.customStickers && conv.customStickers.length) {
+      msg.kind = "sticker";
+      msg.img = pickOne(conv.customStickers).src;
+      fused = true;
+    }
+    pushMsgTo(conv, msg);
+    if (conv.id === state.id && chatOpen) renderChat();
+    if (!fused && Math.random() < (s.stickerChance != null ? s.stickerChance : 0.14)) {
+      setTimeout(() => {
+        pushMsgTo(conv, { role: "ai", kind: "emoji", text: randomEmoji() });
+        if (conv.id === state.id && chatOpen) renderChat();
+      }, randInt(600, 1800));
+    }
+  }
+
+  function scheduleConvTimer(conv, key, minKey, maxKey, unitMs) {
+    const s = conv.settings || {};
+    const mn = Math.max(0, Number(s[minKey]));
+    const mx = Math.max(mn, Number(s[maxKey]));
+    conv.timers[key] = Date.now() + randInt(mn, mx) * unitMs;
+  }
+
+  function fireProactiveTo(conv) {
+    conv.timers.proactive = null;
+    const s = conv.settings || {};
+    if (s.proactiveOn && Math.random() < (s.proactiveChance != null ? s.proactiveChance : 0.6)) {
+      sendAiToConv(conv, buildAiTextFor(conv));
+    }
+    scheduleConvTimer(conv, "proactive", "proactiveMin", "proactiveMax", 60000);
+    persist();
+  }
+
+  function buildLetterTextFor(conv) {
+    const s = conv.settings || {};
+    const mn = clamp(Math.round(s.letterSentMin || 1), 1, 30);
+    const mx = clamp(Math.round(s.letterSentMax || mn), mn, 30);
+    const n = randInt(mn, mx);
+    const parts = [];
+    for (let i = 0; i < n; i++) parts.push(pickCardsFor(conv, 1)[0]);
+    const brk = Math.random() < (s.letterBreakChance != null ? s.letterBreakChance : 0.6);
+    if (!brk) return joinLetterParts(parts);
+    const per = randInt(1, Math.max(1, s.letterParaMax != null ? s.letterParaMax : 2));
+    const paras = [];
+    for (let i = 0; i < parts.length; i += per) paras.push(joinLetterParts(parts.slice(i, i + per)));
+    return paras.join("\n\n");
+  }
+
+  function writeLetterTo(conv) {
+    const letter = {
+      id: uid(),
+      dir: "in",
+      title: "一条来自" + conv.peer.name + "的讯息请查收",
+      content: buildLetterTextFor(conv),
+      ts: Date.now(),
+      read: false
+    };
+    conv.letters.push(letter);
+    pushMsgTo(conv, { role: "ai", kind: "letter", text: "", letterId: letter.id });
+    updateHomeBadges();
+    refreshHomeLight(true);
+  }
+
+  function fireLetterReplyTo(conv, id) {
+    const map = conv.timers.letterReplies || {};
+    delete map[id];
+    const l = (conv.letters || []).filter(x => x.id === id)[0];
+    if (!l) {
+      persist();
+      return;
+    }
+    if (!Array.isArray(l.replies)) l.replies = [];
+    l.replies.push({ role: "ai", text: buildLetterTextFor(conv), ts: Date.now(), read: false });
+    l.replied = true;
+    l.replyId = null;
+    pushMsgTo(conv, { role: "ai", kind: "letter", text: "", letterId: l.id });
+    pushMsgTo(conv, { role: "ai", kind: "note", text: conv.peer.name + " 回信了，去「写信」里看看吧" });
+    persist();
+    updateHomeBadges();
+    refreshHomeLight(true);
+  }
+
+  function fireQuizAnswerTo(conv, id) {
+    const map = conv.timers.quizReplies || {};
+    delete map[id];
+    const q = (conv.quizzes || []).filter(x => x.id === id)[0];
+    if (!q || q.status !== "pending") {
+      persist();
+      return;
+    }
+    const s = conv.settings || {};
+    const skip = Math.random() < (q.skipChance != null ? q.skipChance : s.quizSkipChance != null ? s.quizSkipChance : 0.12);
+    q.ts = Date.now();
+    q.read = false;
+    if (skip) {
+      q.status = "skipped";
+      q.answer = -1;
+      q.comment = pickOne(DATA.QUIZ_SKIP_LINES);
+    } else {
+      q.status = "answered";
+      q.answer = randInt(0, q.options.length - 1);
+      q.comment = Math.random() < 0.6 ? pickOne(DATA.QUIZ_COMMENTS) : "";
+    }
+    persist();
+    updateHomeBadges();
+    refreshHomeLight(true);
+  }
+
+  function refreshMoodTo(conv) {
+    conv.timers.mood = null;
+    const s = conv.settings || {};
+    if (Math.random() <= (s.moodChange != null ? s.moodChange : 0.7)) {
+      const oldEmoji = conv.mood && conv.mood.emoji;
+      let emoji = pickOne(DATA.MOOD_EMOJI);
+      let guard = 0;
+      while (emoji === oldEmoji && guard++ < 6) emoji = pickOne(DATA.MOOD_EMOJI);
+      const status = pickCardsFor(conv, randInt(1, 3));
+      conv.mood = { emoji: emoji, status: status, ts: Date.now() };
+      conv.moodLog.unshift({ ts: Date.now(), emoji: emoji, status: status.slice() });
+      if (conv.moodLog.length > 500) conv.moodLog.length = 500;
+    }
+    conv.timers.mood = Date.now() + Math.max(1, s.moodHours || 1) * 3600000;
+    persist();
+  }
+
+  let backgroundBusy = false;
+  function backgroundTick() {
+    if (backgroundBusy) return;
+    backgroundBusy = true;
+    try {
+      const now = Date.now();
+      let seeded = false;
+      let touched = false;
+      Store.all().forEach(conv => {
+        if (conv.id === state.id) return;
+        const s = conv.settings || {};
+        if (!conv.timers.proactive) {
+          const mn = Math.max(0, Number(s.proactiveMin != null ? s.proactiveMin : 1));
+          const mx = Math.max(mn, Number(s.proactiveMax != null ? s.proactiveMax : 15));
+          conv.timers.proactive = now + randInt(mn, mx) * 60000;
+          seeded = true;
+        }
+        if (!conv.timers.letter) {
+          const mn = Math.max(60, Number(s.letterMin != null ? s.letterMin : 60));
+          const mx = Math.max(mn, Number(s.letterMax != null ? s.letterMax : 1440));
+          conv.timers.letter = now + randInt(mn, mx) * 60000;
+          seeded = true;
+        }
+        if (!conv.timers.mood) {
+          conv.timers.mood = now + Math.max(1, s.moodHours || 1) * 3600000;
+          seeded = true;
+        }
+        if (conv.timers.reply && conv.timers.reply <= now) {
+          conv.timers.reply = null;
+          const rs = conv.settings || {};
+          if (Math.random() < (rs.replyChance != null ? rs.replyChance : 0.75)) replyToConv(conv);
+          touched = true;
+        }
+        if (conv.timers.proactive && conv.timers.proactive <= now) {
+          fireProactiveTo(conv);
+          touched = true;
+        }
+        if (conv.timers.letter && conv.timers.letter <= now) {
+          conv.timers.letter = null;
+          const ls = conv.settings || {};
+          if (ls.letterOn && Math.random() < (ls.letterChance != null ? ls.letterChance : 0.6)) writeLetterTo(conv);
+          scheduleConvTimer(conv, "letter", "letterMin", "letterMax", 60000);
+          touched = true;
+        }
+        if (conv.timers.mood && conv.timers.mood <= now) {
+          refreshMoodTo(conv);
+          touched = true;
+        }
+        if (conv.timers.quizReplies) {
+          Object.keys(conv.timers.quizReplies).forEach(id => {
+            if (conv.timers.quizReplies[id] <= now) {
+              fireQuizAnswerTo(conv, id);
+              touched = true;
+            }
+          });
+        }
+        if (conv.timers.letterReplies) {
+          Object.keys(conv.timers.letterReplies).forEach(id => {
+            if (conv.timers.letterReplies[id] <= now) {
+              fireLetterReplyTo(conv, id);
+              touched = true;
+            }
+          });
+        }
+      });
+      if (seeded || touched) persist();
+      if (touched) {
+        updateHomeBadges();
+        refreshHomeLight(true);
+      }
+    } finally {
+      backgroundBusy = false;
+    }
   }
 
   /* ===================== 心情手账 ===================== */
@@ -4346,9 +4601,25 @@ if (m.kind === "pat") {
     b.textContent = n > 99 ? "99+" : n;
   }
 
+  function unreadLettersOf(conv) {
+    return (conv.letters || []).filter(
+      l => (l.dir === "in" && !l.read) || (l.replies || []).some(r => r.role === "ai" && r.read === false)
+    ).length;
+  }
+
+  function unreadQuizzesOf(conv) {
+    return (conv.quizzes || []).filter(q => !q.read && q.status !== "pending").length;
+  }
+
+  function convUnreadCount(conv) {
+    const msg = conv.unread || 0;
+    const extra = unreadLettersOf(conv) + unreadQuizzesOf(conv);
+    return Math.max(msg, extra);
+  }
+
   function updateHomeBadges() {
     if (!el.home) return;
-    const unread = Store.all().reduce((n, c) => n + (c.unread || 0), 0);
+    const unread = Store.all().reduce((n, c) => n + convUnreadCount(c), 0);
     setHomeBadge("tabBadgeChat", unread);
     const newMoments = (state.moments || []).filter(m => m.authorId !== "me" && !m.read).length;
     setHomeBadge("tabBadgeDiscover", newMoments);
@@ -4363,7 +4634,7 @@ if (m.kind === "pat") {
       '<div class="sess-list">' +
       convs
         .map(c => {
-          const unread = c.unread || 0;
+          const unread = convUnreadCount(c);
           return (
             '<div class="sess" data-conv="' + esc(c.id) + '">' +
             avatarHTML(c.peer, "", "🌙") +
@@ -4395,6 +4666,7 @@ if (m.kind === "pat") {
           '<div class="contact-sub">你们已经链接 <span class="link-days">' + linkDays(c) + "</span> 天</div>" +
           '<div class="contact-join">结识于 ' + d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日</div>" +
           "</div>" +
+          (convUnreadCount(c) > 0 ? '<span class="contact-dot" title="有未读"></span>' : "") +
           "</div>"
         );
       })
@@ -4494,9 +4766,12 @@ if (m.kind === "pat") {
   function refreshHomeLight() {
     if (!el.home || el.home.hidden) return;
     updateHomeBadges();
+    const top = el.homeBody.scrollTop;
     if (homeTab === "chat") {
-      const top = el.homeBody.scrollTop;
       el.homeBody.innerHTML = sessionsHTML();
+      el.homeBody.scrollTop = top;
+    } else if (homeTab === "contacts") {
+      el.homeBody.innerHTML = contactsHTML();
       el.homeBody.scrollTop = top;
     }
   }
@@ -6870,6 +7145,7 @@ if (m.kind === "pat") {
     showOpening();
     if (!S().opening) setTimeout(() => checkImportantToday(false), 900);
     setInterval(checkDayRollover, 30000);
+    setInterval(backgroundTick, 1000);
     setInterval(() => {
       if (document.hidden || !el || !el.home || el.home.hidden || homeTab !== "contacts") return;
       $$("#homeBody .contact-row").forEach(row => {
